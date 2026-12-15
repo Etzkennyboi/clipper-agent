@@ -1,0 +1,26 @@
+# Python / Virtualenvs
+.venv/
+pro_studio/.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Secrets & Environment
+.env
+.env.*
+
+# Local runtime data, media, caches & legacy scratch workspaces
+pro_studio_data/
+autoclip/
+fixes/
+cvsheet/
+*.mp4
+*.mkv
+*.webm
+*.mov
+*.mp3
+*.wav
+*.m4a
+*.sqlite
+*.sqlite-*

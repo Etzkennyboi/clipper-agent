@@ -1,0 +1,17 @@
+opencv-python-headless<5
+norfair
+faster-whisper
+pysubs2
+pillow
+scipy
+huggingface-hub
+langgraph
+langgraph-checkpoint-sqlite
+fastapi
+uvicorn[standard]
+python-multipart
+yt-dlp
+python-dotenv
+httpx
+pydantic
+pytest
