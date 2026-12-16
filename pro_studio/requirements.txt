@@ -10,7 +10,7 @@ langgraph-checkpoint-sqlite
 fastapi
 uvicorn[standard]
 python-multipart
-yt-dlp
+yt-dlp[default]
 python-dotenv
 httpx
 pydantic
