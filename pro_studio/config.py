@@ -126,7 +126,7 @@ def detect_hardware() -> HardwareProfile:
         encoder = "libx264"
 
     if encoder == "h264_nvenc":
-        enc_args = ("-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "21", "-b:v", "0", "-pix_fmt", "yuv420p")
+        enc_args = ("-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "18", "-b:v", "0", "-pix_fmt", "yuv420p")
     elif encoder == "h264_qsv":
         enc_args = ("-c:v", "h264_qsv", "-preset", "faster", "-global_quality", "21", "-pix_fmt", "nv12")
     else:
