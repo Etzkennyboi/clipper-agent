@@ -136,7 +136,8 @@ def detect_hardware() -> HardwareProfile:
         w_device = "cuda"
         w_compute = "float16"
         w_model = os.getenv("PRO_STUDIO_WHISPER_MODEL", "large-v3-turbo")
-        workers = int(os.getenv("PRO_STUDIO_MAX_WORKERS", "4"))
+        auto_workers = min(4, max(2, (os.cpu_count() or 2) // 2))
+        workers = int(os.getenv("PRO_STUDIO_MAX_WORKERS", str(auto_workers)))
     else:
         w_device = "cpu"
         w_compute = "int8"

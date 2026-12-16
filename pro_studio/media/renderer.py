@@ -119,11 +119,13 @@ def _build_native_shot_filtergraph(
     seg_cut: Path,
     pre_filters: str = "",
     camera_mode: str = "tripod",
+    vignette: str = "",
 ) -> tuple[list[str], str, list[Path], int]:
     """Build pure-FFmpeg per-frame sendcmd filtergraph (single-stream fast path for all-fill clips)."""
     temp_files: list[Path] = []
     max_x_base = max(0, src_w - crop_w)
     pre_chain = f"{pre_filters}," if pre_filters else ""
+    vig_chain = f",vignette={vignette}" if vignette else ""
 
     # Fast single-stream path when every shot is "fill" (zero concat seams, zero duplicate frames)
     if shot_plans and all(s.layout == "fill" for s in shot_plans):
@@ -188,10 +190,10 @@ def _build_native_shot_filtergraph(
             cmd_file.write_text("\n".join(cmd_lines) + "\n", encoding="utf-8")
             temp_files.append(cmd_file)
             cmd_esc = str(cmd_file.resolve()).replace("\\", "/").replace(":", "\\:")
-            fc = f"{src_ref},sendcmd=f='{cmd_esc}',crop@c0=w={crop_w}:h={src_h}:x={init_x}:y=0,scale={OUT_W}:{OUT_H}:flags=lanczos,setsar=1[vframed]"
+            fc = f"{src_ref},sendcmd=f='{cmd_esc}',crop@c0=w={crop_w}:h={src_h}:x={init_x}:y=0{vig_chain},scale={OUT_W}:{OUT_H}:flags=lanczos,setsar=1[vframed]"
         else:
             ex, ey, ew, eh = prev_state or (init_x, 0, crop_w, src_h)
-            fc = f"{src_ref},crop=w={ew}:h={eh}:x={ex}:y={ey},scale={OUT_W}:{OUT_H}:flags=lanczos,setsar=1[vframed]"
+            fc = f"{src_ref},crop=w={ew}:h={eh}:x={ex}:y={ey}{vig_chain},scale={OUT_W}:{OUT_H}:flags=lanczos,setsar=1[vframed]"
         return ["-i", str(seg_cut)], fc, temp_files, 0
 
     input_args: list[str] = []
@@ -403,12 +405,14 @@ def render_clip(
     post_steps: list[str] = []
     if opts.cas > 0:
         post_steps.append(f"cas={opts.cas:.2f}")
-    if opts.vignette:
+    all_fill_fast = bool(shot_plans) and all(s.layout == "fill" for s in shot_plans) and opts.camera_mode != "gimbal"
+    if opts.vignette and not all_fill_fast:
         post_steps.append(f"vignette={opts.vignette}")
 
     shot_inputs, shot_fc, temp_cmd_files, audio_idx = _build_native_shot_filtergraph(
         shot_plans, fps, src_w, src_h, crop_w, beat_windows, out_dir, clip.clip_id,
         seg_cut=seg_cut, pre_filters=",".join(pre_steps), camera_mode=opts.camera_mode,
+        vignette=opts.vignette if all_fill_fast else "",
     )
 
     cmd: list[str] = [
