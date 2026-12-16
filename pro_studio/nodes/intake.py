@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -97,11 +98,34 @@ def compute_audio_energy_peaks(media_path: Path, top_k: int = 12, min_gap_sec: i
     return peaks
 
 
+def _yt_dlp_base_opts(clients: list[str] | None = None) -> dict[str, Any]:
+    """Build yt-dlp options resilient to Colab/datacenter 403s, with optional cookies.txt."""
+    opts: dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": True,
+        "retries": 3,
+        "fragment_retries": 3,
+        "extractor_args": {
+            "youtube": {
+                "player_client": clients or ["android_vr", "android", "ios", "tv_embedded", "web"],
+            }
+        },
+    }
+    env_cookie = os.getenv("PRO_STUDIO_YOUTUBE_COOKIES", "").strip()
+    candidates = [Path(env_cookie)] if env_cookie else []
+    candidates.extend([get_data_dir() / "cookies.txt", Path("/content/cookies.txt")])
+    for cp in candidates:
+        if cp.is_file() and cp.stat().st_size > 10:
+            opts["cookiefile"] = str(cp)
+            break
+    return opts
+
+
 def digest_youtube_url(url: str) -> tuple[Path, dict[str, Any]]:
     """Metadata-first YouTube digest: caches heatmap/chapters + audio-only (no full video download)."""
     import yt_dlp
 
-    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True}) as ydl:
+    with yt_dlp.YoutubeDL({**_yt_dlp_base_opts(["web", "android_vr", "tv_embedded"]), "skip_download": True}) as ydl:
         info = ydl.extract_info(url, download=False)
 
     vid_id = str(info.get("id") or "yt_video")
@@ -143,19 +167,33 @@ def digest_youtube_url(url: str) -> tuple[Path, dict[str, Any]]:
     if existing_audio:
         return existing_audio[0], meta
 
-    opts: dict[str, Any] = {
-        "outtmpl": str(cache_dir / "audio.%(ext)s"),
-        "format": "bestaudio/best",
-        "quiet": True,
-        "no_warnings": True,
-    }
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        dl_info = ydl.extract_info(url, download=True)
-        audio_path = Path(ydl.prepare_filename(dl_info))
-    if not audio_path.is_file():
-        found = [p for p in cache_dir.glob("audio.*") if p.is_file()]
+    audio_path: Path | None = None
+    last_err: Exception | None = None
+    for client_try in (["android_vr", "android"], ["tv_embedded", "ios"], ["web"]):
+        opts: dict[str, Any] = {
+            **_yt_dlp_base_opts(client_try),
+            "outtmpl": str(cache_dir / "audio.%(ext)s"),
+            "format": "bestaudio/best",
+        }
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                dl_info = ydl.extract_info(url, download=True)
+                audio_path = Path(ydl.prepare_filename(dl_info))
+            if audio_path.is_file() and audio_path.stat().st_size > 1024:
+                break
+        except Exception as exc:
+            last_err = exc
+            for partial in cache_dir.glob("audio.*.part"):
+                partial.unlink(missing_ok=True)
+            audio_path = None
+
+    if audio_path is None or not audio_path.is_file():
+        found = [p for p in cache_dir.glob("audio.*") if p.is_file() and not p.name.endswith(".part")]
         if not found:
-            raise FileNotFoundError(f"Audio download failed for {url}")
+            raise RuntimeError(
+                f"YouTube audio download failed ({last_err}). "
+                "On Colab IPs, YouTube may require cookies.txt (place at /content/cookies.txt) or uploading the MP4 directly."
+            )
         audio_path = found[0]
     return audio_path, meta
 
@@ -176,24 +214,30 @@ def download_youtube_section(
     dst_mp4.parent.mkdir(parents=True, exist_ok=True)
     stem = dst_mp4.with_suffix("")
 
-    opts: dict[str, Any] = {
-        "outtmpl": str(stem) + ".%(ext)s",
-        "format": "bestvideo[height<=1080]+bestaudio/best",
-        "merge_output_format": "mp4",
-        "download_ranges": download_range_func(None, [(sec_start, sec_end)]),
-        "force_keyframes_at_cuts": True,
-        "quiet": True,
-        "no_warnings": True,
-    }
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        ydl.download([url])
+    last_err: Exception | None = None
+    for client_try in (["android_vr", "android"], ["tv_embedded", "ios"], ["web"]):
+        opts: dict[str, Any] = {
+            **_yt_dlp_base_opts(client_try),
+            "outtmpl": str(stem) + ".%(ext)s",
+            "format": "bestvideo[height<=1080]+bestaudio/best",
+            "merge_output_format": "mp4",
+            "download_ranges": download_range_func(None, [(sec_start, sec_end)]),
+            "force_keyframes_at_cuts": True,
+        }
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                ydl.download([url])
+            if dst_mp4.is_file() and dst_mp4.stat().st_size > 1024:
+                break
+        except Exception as exc:
+            last_err = exc
 
     if not dst_mp4.is_file():
-        candidates = sorted(dst_mp4.parent.glob(f"{stem.name}.*"))
+        candidates = sorted(p for p in dst_mp4.parent.glob(f"{stem.name}.*") if not p.name.endswith(".part"))
         if candidates:
             candidates[0].replace(dst_mp4)
     if not dst_mp4.is_file():
-        raise FileNotFoundError(f"Section download failed for {url} [{sec_start}-{sec_end}]")
+        raise FileNotFoundError(f"Section download failed for {url} [{sec_start}-{sec_end}]: {last_err}")
     return dst_mp4, sec_start
 
 
