@@ -316,12 +316,33 @@ def _llm_director(
     chapters = chapters or []
     audio_peaks = audio_peaks or []
 
-    # Gemini 2.5 Flash has 1M context (handles entire 3hr podcast); smaller models take up to 450 sentences
-    max_sents = 2800 if llm_cfg["provider"] == "gemini" else 450
-    lines: list[str] = []
-    for idx, s in enumerate(sents[:max_sents], start=1):
+    # Gemini 2.5 Flash has 1M context (entire 3hr podcast); Groq/OpenAI fit cleanly in ~5k tokens
+    # by prioritizing [REPLAY] heatmap + [PEAK] audio windows across the whole timeline
+    scored_sents: list[tuple[int, dict[str, Any], float, float]] = []
+    for idx, s in enumerate(sents, start=1):
         hm = _window_heatmap_score(s["start"], s["end"], heatmap)
         rms = _window_audio_peak(s["start"], s["end"], audio_peaks)
+        scored_sents.append((idx, s, hm, rms))
+
+    if llm_cfg["provider"] == "gemini":
+        chosen = scored_sents[:2800]
+    else:
+        max_sents = 220 if llm_cfg["provider"] == "groq" else 450
+        if len(scored_sents) <= max_sents:
+            chosen = scored_sents
+        else:
+            # Keep contiguous 10-sentence story windows around top heatmap/audio peaks across the full video
+            keep_ids: set[int] = set()
+            ranked = sorted(scored_sents, key=lambda x: (x[2] * 2.0 + x[3]), reverse=True)
+            for idx, _, _, _ in ranked:
+                if len(keep_ids) >= max_sents:
+                    break
+                for k in range(max(1, idx - 4), min(len(scored_sents), idx + 6) + 1):
+                    keep_ids.add(k)
+            chosen = [row for row in scored_sents if row[0] in keep_ids][:max_sents]
+
+    lines: list[str] = []
+    for idx, s, hm, rms in chosen:
         tags = ""
         if hm >= 0.55:
             tags += f" [REPLAY={hm:.2f}]"
