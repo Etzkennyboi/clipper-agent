@@ -208,7 +208,7 @@ async def create_job(
     if "application/json" in ctype:
         body = await request.json()
         source = body.get("source")
-        clips = int(body.get("clips", 3))
+        clips = int(body.get("clips") or body.get("max_clips") or 10)
         mode = body.get("mode", "auto")
         caption_style = body.get("caption_style", "bolt")
         layout = body.get("layout", "auto")

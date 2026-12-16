@@ -405,19 +405,34 @@ def _llm_director(
             raw_json = r.json()["candidates"][0]["content"]["parts"][0]["text"]
         elif llm_cfg["provider"] == "groq":
             key = os.environ["GROQ_API_KEY"]
-            r = httpx.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {key}"},
-                json={
-                    "model": llm_cfg["model"],
-                    "response_format": {"type": "json_object"},
-                    "temperature": 0.3,
-                    "messages": [{"role": "user", "content": prompt}],
-                },
-                timeout=60.0,
-            )
-            r.raise_for_status()
-            raw_json = r.json()["choices"][0]["message"]["content"]
+            candidates = list(dict.fromkeys([
+                llm_cfg["model"],
+                "openai/gpt-oss-120b",
+                "openai/gpt-oss-20b",
+                "llama-3.1-8b-instant",
+            ]))
+            last_resp = None
+            for groq_model in candidates:
+                r = httpx.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {key}"},
+                    json={
+                        "model": groq_model,
+                        "response_format": {"type": "json_object"},
+                        "temperature": 0.3,
+                        "messages": [{"role": "user", "content": prompt}],
+                    },
+                    timeout=60.0,
+                )
+                last_resp = r
+                if r.status_code == 404:
+                    continue
+                r.raise_for_status()
+                raw_json = r.json()["choices"][0]["message"]["content"]
+                break
+            else:
+                assert last_resp is not None
+                last_resp.raise_for_status()
         elif llm_cfg["provider"] == "openai":
             key = os.environ["OPENAI_API_KEY"]
             r = httpx.post(
@@ -443,7 +458,14 @@ def _llm_director(
         return plans or None
     except Exception as exc:
         import sys
-        msg = f"[director] LLM ({llm_cfg['provider']}) failed: {exc}"
+        detail = ""
+        resp = getattr(exc, "response", None)
+        if resp is not None:
+            try:
+                detail = f" | body={resp.text[:260]}"
+            except Exception:
+                pass
+        msg = f"[director] LLM ({llm_cfg['provider']}) failed: {exc}{detail}"
         print(msg, file=sys.stderr, flush=True)
         if err_out is not None:
             err_out.append(msg)
