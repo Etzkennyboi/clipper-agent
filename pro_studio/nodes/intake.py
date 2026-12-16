@@ -169,11 +169,16 @@ def digest_youtube_url(url: str) -> tuple[Path, dict[str, Any]]:
 
     audio_path: Path | None = None
     last_err: Exception | None = None
-    for client_try in (["android_vr", "android"], ["tv_embedded", "ios"], ["web"]):
+    for client_try, fmt_str in (
+        (None, "bestaudio/best"),
+        (["web", "tv_embedded"], "bestaudio/best"),
+        (["android_vr", "android"], "bestaudio/best"),
+        (None, "best"),
+    ):
         opts: dict[str, Any] = {
             **_yt_dlp_base_opts(client_try),
             "outtmpl": str(cache_dir / "audio.%(ext)s"),
-            "format": "bestaudio/best",
+            "format": fmt_str,
         }
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
