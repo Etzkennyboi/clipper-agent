@@ -321,6 +321,7 @@ def _llm_director(
     heatmap: list[dict[str, Any]] | None = None,
     chapters: list[dict[str, Any]] | None = None,
     audio_peaks: list[dict[str, Any]] | None = None,
+    err_out: list[str] | None = None,
 ) -> list[ClipPlan] | None:
     """Full-transcript signal-fused Cloud LLM Director (Gemini 2.5 Flash / Groq / OpenAI)."""
     sents = _split_sentences(words)
@@ -442,7 +443,10 @@ def _llm_director(
         return plans or None
     except Exception as exc:
         import sys
-        print(f"[director] LLM ({llm_cfg['provider']}) failed: {exc}", file=sys.stderr, flush=True)
+        msg = f"[director] LLM ({llm_cfg['provider']}) failed: {exc}"
+        print(msg, file=sys.stderr, flush=True)
+        if err_out is not None:
+            err_out.append(msg)
         return None
 
 
@@ -459,6 +463,7 @@ def run_director(state: JobState) -> dict[str, Any]:
     sents = _split_sentences(words) if words else []
     _export_director_packet(job_dir, sents, duration, heatmap, chapters, audio_peaks)
 
+    llm_errs: list[str] = []
     override = state.get("override_plan")
     if override:
         plans = [ClipPlan(**p) for p in override]
@@ -475,6 +480,7 @@ def run_director(state: JobState) -> dict[str, Any]:
                 heatmap=heatmap,
                 chapters=chapters,
                 audio_peaks=audio_peaks,
+                err_out=llm_errs,
             )
             if llm_cfg
             else None
@@ -492,7 +498,7 @@ def run_director(state: JobState) -> dict[str, Any]:
     return {
         "clips": serialized,
         "stage": "render_swarm",
-        "logs": [
+        "logs": llm_errs + [
             f"[director] {mode_lbl} planned {len(serialized)} clips "
             f"(top score={max(p.virality.overall for p in plans)}, packet=director_packet.json)"
         ],

@@ -203,6 +203,45 @@ def digest_youtube_url(url: str) -> tuple[Path, dict[str, Any]]:
     return audio_path, meta
 
 
+def _download_full_youtube_cached(url: str) -> Path:
+    """Fallback when ffmpeg --download-sections hits 403: download 1080p/720p once via yt-dlp native HTTP."""
+    import yt_dlp
+
+    with yt_dlp.YoutubeDL({**_yt_dlp_base_opts(None), "skip_download": True}) as ydl:
+        info = ydl.extract_info(url, download=False)
+    vid_id = str(info.get("id") or "yt_video")
+    cache_dir = get_data_dir() / "media_cache" / vid_id
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cached_mp4 = cache_dir / "video_1080p.mp4"
+    if cached_mp4.is_file() and cached_mp4.stat().st_size > 1024 * 100:
+        return cached_mp4
+
+    last_err: Exception | None = None
+    for client_try, fmt_str in (
+        (None, "bv*[height<=1080]+ba/b[height<=1080]/best"),
+        (["web", "tv_embedded"], "bv*[height<=1080]+ba/b[height<=1080]/best"),
+        (None, "best"),
+    ):
+        opts: dict[str, Any] = {
+            **_yt_dlp_base_opts(client_try),
+            "outtmpl": str(cache_dir / "video_1080p.%(ext)s"),
+            "format": fmt_str,
+            "merge_output_format": "mp4",
+        }
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                ydl.download([url])
+            if cached_mp4.is_file() and cached_mp4.stat().st_size > 1024 * 100:
+                return cached_mp4
+            found = [p for p in cache_dir.glob("video_1080p.*") if p.is_file() and not p.name.endswith(".part")]
+            if found:
+                found[0].replace(cached_mp4)
+                return cached_mp4
+        except Exception as exc:
+            last_err = exc
+    raise FileNotFoundError(f"Full cached YouTube download failed for {url}: {last_err}")
+
+
 def download_youtube_section(
     url: str,
     start: float,
@@ -210,7 +249,7 @@ def download_youtube_section(
     dst_mp4: Path,
     pad_sec: float = 2.0,
 ) -> tuple[Path, float]:
-    """Surgical 1080p clip download (allows vp9/av01 for crisp 1080p) only for [start-pad, end+pad]."""
+    """Surgical 1080p clip download (HLS section first, automatic native-cached fallback on ffmpeg 403)."""
     import yt_dlp
     from yt_dlp.utils import download_range_func
 
@@ -221,18 +260,36 @@ def download_youtube_section(
 
     last_err: Exception | None = None
     attempts = [
+        (None, "bv*[height<=1080][protocol^=m3u8]+ba[protocol^=m3u8]/b[height<=1080][protocol^=m3u8]"),
         (None, "bv*[height<=1080]+ba/b[height<=1080]/b"),
-        (["web", "tv_embedded"], "bv*[height<=1080]+ba/b[height<=1080]/b"),
-        (["android_vr", "android"], "b[height<=1080]/best"),
-        (None, "best"),
     ]
     with _YT_DL_LOCK:
+        # Reuse already-cached full video immediately if a previous clip fell back to it
+        try:
+            with yt_dlp.YoutubeDL({**_yt_dlp_base_opts(None), "skip_download": True}) as ydl:
+                vid_id = str(ydl.extract_info(url, download=False).get("id") or "")
+            if vid_id:
+                cached_mp4 = get_data_dir() / "media_cache" / vid_id / "video_1080p.mp4"
+                if cached_mp4.is_file() and cached_mp4.stat().st_size > 1024 * 100:
+                    subprocess.run(
+                        [
+                            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                            "-ss", f"{sec_start:.3f}", "-i", str(cached_mp4),
+                            "-t", f"{max(0.5, sec_end - sec_start):.3f}",
+                            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16",
+                            "-c:a", "aac", "-b:a", "192k", str(dst_mp4),
+                        ],
+                        check=True,
+                    )
+                    return dst_mp4, sec_start
+        except Exception:
+            pass
+
         for client_try, fmt_str in attempts:
             opts: dict[str, Any] = {
                 **_yt_dlp_base_opts(client_try),
                 "outtmpl": str(stem) + ".%(ext)s",
                 "format": fmt_str,
-                "format_sort": ["res:1080", "vbr", "fps", "abr"],
                 "merge_output_format": "mp4",
                 "download_ranges": download_range_func(None, [(sec_start, sec_end)]),
                 "force_keyframes_at_cuts": True,
@@ -241,16 +298,24 @@ def download_youtube_section(
                 with yt_dlp.YoutubeDL(opts) as ydl:
                     ydl.download([url])
                 if dst_mp4.is_file() and dst_mp4.stat().st_size > 1024:
-                    break
+                    return dst_mp4, sec_start
             except Exception as exc:
                 last_err = exc
                 for partial in dst_mp4.parent.glob(f"{stem.name}.*.part"):
                     partial.unlink(missing_ok=True)
 
-    if not dst_mp4.is_file():
-        candidates = sorted(p for p in dst_mp4.parent.glob(f"{stem.name}.*") if not p.name.endswith(".part"))
-        if candidates:
-            candidates[0].replace(dst_mp4)
+        # Fallback: native yt-dlp full download once into media_cache, then fast local ffmpeg slice
+        cached_mp4 = _download_full_youtube_cached(url)
+        subprocess.run(
+            [
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                "-ss", f"{sec_start:.3f}", "-i", str(cached_mp4),
+                "-t", f"{max(0.5, sec_end - sec_start):.3f}",
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16",
+                "-c:a", "aac", "-b:a", "192k", str(dst_mp4),
+            ],
+            check=True,
+        )
     if not dst_mp4.is_file():
         raise FileNotFoundError(f"Section download failed for {url} [{sec_start}-{sec_end}]: {last_err}")
     return dst_mp4, sec_start
