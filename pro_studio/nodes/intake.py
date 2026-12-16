@@ -219,8 +219,8 @@ def download_youtube_section(
         opts: dict[str, Any] = {
             **_yt_dlp_base_opts(client_try),
             "outtmpl": str(stem) + ".%(ext)s",
-            "format": "bestvideo[height<=2160]+bestaudio/bestvideo[height<=1440]+bestaudio/bestvideo[height<=1080]+bestaudio/best",
-            "format_sort": ["res:2160", "fps", "vbr", "abr"],
+            "format": "bestvideo[height<=1080]+bestaudio/best",
+            "format_sort": ["res:1080", "vbr", "fps", "abr"],
             "merge_output_format": "mp4",
             "download_ranges": download_range_func(None, [(sec_start, sec_end)]),
             "force_keyframes_at_cuts": True,
