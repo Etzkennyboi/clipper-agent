@@ -254,10 +254,11 @@ def _resolve_llm_clips(
     duration: float,
     requested_clips: int,
     default_opts: RenderOptions,
+    min_score: int = 80,
 ) -> list[ClipPlan]:
-    """Deterministically resolve LLM start_sid/end_sid (or float start/end) to clean ClipPlans."""
+    """Deterministically resolve LLM start_sid/end_sid, deduplicate overlaps, and enforce quality gate."""
     sid_map = {f"S{idx:04d}": s for idx, s in enumerate(sents, start=1)}
-    plans: list[ClipPlan] = []
+    candidates: list[ClipPlan] = []
     for idx, item in enumerate(raw_items[:requested_clips], start=1):
         s_sid = str(item.get("start_sid") or "").strip().upper()
         e_sid = str(item.get("end_sid") or "").strip().upper()
@@ -273,10 +274,14 @@ def _resolve_llm_clips(
             continue
         if e - s < 12.0 or e - s > 90.0:
             continue
+        # Reject overlapping clips
+        if any(not (e <= prev.start or s >= prev.end) for prev in candidates):
+            continue
         v = item.get("virality", {})
-        plans.append(
+        overall = max(0, min(100, int(v.get("overall", 85))))
+        candidates.append(
             ClipPlan(
-                clip_id=f"clip_{len(plans) + 1:02d}",
+                clip_id=f"clip_{len(candidates) + 1:02d}",
                 title=str(item.get("title") or f"Clip {idx}")[:120],
                 hook=str(item.get("hook") or "")[:90],
                 caption=str(item.get("caption") or "")[:400],
@@ -285,7 +290,7 @@ def _resolve_llm_clips(
                 start=round(s, 3),
                 end=round(e, 3),
                 virality=ViralityScore(
-                    overall=max(0, min(100, int(v.get("overall", 85)))),
+                    overall=overall,
                     hook=max(0, min(100, int(v.get("hook", 85)))),
                     flow=max(0, min(100, int(v.get("flow", 85)))),
                     payoff=max(0, min(100, int(v.get("payoff", 85)))),
@@ -295,7 +300,16 @@ def _resolve_llm_clips(
                 options=default_opts,
             )
         )
-    return plans
+    if not candidates:
+        return []
+    # Enforce quality-only gate (keep clips >= min_score; always keep at least top 1 if all < min_score)
+    high_q = [c for c in candidates if c.virality.overall >= min_score]
+    if not high_q:
+        high_q = [max(candidates, key=lambda c: c.virality.overall)]
+    high_q.sort(key=lambda c: c.virality.overall, reverse=True)
+    for i, c in enumerate(high_q, start=1):
+        c.clip_id = f"clip_{i:02d}"
+    return high_q
 
 
 def _llm_director(
@@ -354,13 +368,14 @@ def _llm_director(
 
     prompt = (
         f"You are an elite viral Shorts/Reels/TikTok editor (like OpusClip + BoltMotivation).\n"
-        f"Analyze the ENTIRE transcript below ({duration:.0f}s) and pick the {requested_clips} MOST VIRAL, standalone clips.\n"
-        f"STRICT RULES:\n"
-        f"1. Each clip MUST be 25-58 seconds long and make 100% sense to a cold viewer with zero prior context.\n"
-        f"2. Frame 0 (start_sid) MUST be an immediate scroll-stopper hook (bold claim, funny question, tense clash, or vivid story setup) — NEVER start with 'Yeah', 'So basically', or mid-thought.\n"
-        f"3. Ending (end_sid) MUST land on a punchline, mic-drop payoff, or clean takeaway — NEVER trail off.\n"
-        f"4. Strongly prioritize moments near [REPLAY=...] (YouTube Most Replayed) or [PEAK=...] (vocal energy/laugh spikes), and spread clips across different topics across the whole video.\n"
-        f"5. Return exact sentence IDs (start_sid, end_sid) from the transcript (e.g. 'S0142', 'S0151').\n\n"
+        f"Analyze the transcript below ({duration:.0f}s) and extract AS MANY genuinely viral, standalone clips as exist (up to {requested_clips} max).\n"
+        f"STRICT QUALITY-ONLY RULES:\n"
+        f"1. ONLY include clips that genuinely score >= 82/100 overall. Do NOT pad with filler or weak clips — better to return 5 bangers than 12 mediocre clips.\n"
+        f"2. Each clip MUST be 25-58 seconds long and make 100% sense to a cold viewer with zero prior context.\n"
+        f"3. Frame 0 (start_sid) MUST be an immediate scroll-stopper hook (bold claim, funny question, tense clash, or vivid story setup) — NEVER start with 'Yeah', 'So basically', or mid-thought.\n"
+        f"4. Ending (end_sid) MUST land on a punchline, mic-drop payoff, or clean takeaway — NEVER trail off.\n"
+        f"5. Strongly prioritize moments near [REPLAY=...] (YouTube Most Replayed) or [PEAK=...] (vocal energy/laugh spikes), with ZERO overlapping or duplicate topics.\n"
+        f"6. Return exact sentence IDs (start_sid, end_sid) from the transcript (e.g. 'S0142', 'S0151').\n\n"
         f"Return STRICT JSON:\n"
         f"{{\"clips\": [{{\"title\": str, \"hook\": str (<=55 chars), \"caption\": str, \"tags\": [str], "
         f"\"broll_keyword\": str|null, \"start_sid\": \"S0001\", \"end_sid\": \"S0010\", "

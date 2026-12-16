@@ -13,7 +13,7 @@ from pro_studio.state import RenderOptions
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="pro_studio", description="Pro Studio AI Clipper (Graph + Swarm + QA Loop)")
     p.add_argument("source", help="YouTube URL or local video path")
-    p.add_argument("--clips", type=int, default=3, help="Number of clips to generate (1-10)")
+    p.add_argument("--clips", type=int, default=8, help="Max number of quality clips to generate (1-20)")
     p.add_argument("--mode", choices=["auto", "podcast", "gaming", "solo"], default="auto")
     p.add_argument("--style", choices=["bolt", "hormozi", "minimal", "cinema"], default="bolt")
     p.add_argument("--layout", choices=["auto", "fill", "split_podcast", "split_gaming", "blur_wide"], default="auto")
@@ -59,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
     summary = run_job(
         args.source,
         job_id=args.job_id,
-        clips=max(1, min(10, args.clips)),
+        clips=max(1, min(20, args.clips)),
         content_mode=args.mode,
         options=opts,
         srt_path=args.srt,

@@ -244,7 +244,7 @@ async def create_job(
         audio_polish=audio_polish,
         broll=broll,
     )
-    return _spawn_job(source.strip(), max(1, min(10, clips)), mode, opts, analyze_only=analyze_only)
+    return _spawn_job(source.strip(), max(1, min(20, clips)), mode, opts, analyze_only=analyze_only)
 
 
 @app.post("/api/jobs/{job_id}/render")
