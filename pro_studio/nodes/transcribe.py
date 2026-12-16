@@ -6,8 +6,11 @@ import json
 import os
 import re
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
+
+import numpy as np
 
 from pro_studio.config import detect_hardware, get_data_dir, get_whisper_cache
 from pro_studio.state import JobState, WordToken
@@ -49,6 +52,30 @@ def parse_srt_to_words(srt_path: Path) -> list[WordToken]:
         for j, tok in enumerate(toks):
             words.append(WordToken(start=round(s0 + j * step, 3), end=round(s0 + (j + 1) * step, 3), text=tok))
     return words
+
+
+def _decode_audio_16k_f32(media_path: str) -> np.ndarray:
+    """Decode any audio/video container to 16kHz mono float32 via ffmpeg (bypasses PyAV version mismatches)."""
+    raw = subprocess.check_output(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            media_path,
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-f",
+            "f32le",
+            "-",
+        ],
+        stderr=subprocess.DEVNULL,
+    )
+    return np.frombuffer(raw, dtype=np.float32).copy()
 
 
 def _transcript_cache_path(source: str, video_path: str) -> Path:
@@ -114,12 +141,13 @@ def run_transcribe(state: JobState) -> dict[str, Any]:
         kwargs["cpu_threads"] = os.cpu_count() or 8
 
     model = WhisperModel(hw.whisper_model, **kwargs)
+    audio_arr = _decode_audio_16k_f32(state["video_path"])
     engine_lbl = f"{hw.whisper_model} ({hw.whisper_device})"
     if hw.whisper_device == "cuda":
         try:
             batched = BatchedInferencePipeline(model=model)
             segments, _ = batched.transcribe(
-                state["video_path"],
+                audio_arr,
                 batch_size=16,
                 word_timestamps=True,
                 vad_filter=True,
@@ -127,14 +155,14 @@ def run_transcribe(state: JobState) -> dict[str, Any]:
             engine_lbl = f"{hw.whisper_model} (cuda batched)"
         except Exception:
             segments, _ = model.transcribe(
-                state["video_path"],
+                audio_arr,
                 word_timestamps=True,
                 vad_filter=True,
                 beam_size=5,
             )
     else:
         segments, _ = model.transcribe(
-            state["video_path"],
+            audio_arr,
             word_timestamps=True,
             vad_filter=True,
             beam_size=1,
