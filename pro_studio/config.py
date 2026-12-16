@@ -158,6 +158,8 @@ def get_llm_config() -> Optional[dict[str, str]]:
     """Return first configured LLM provider from env without exposing secrets."""
     if os.getenv("GEMINI_API_KEY"):
         return {"provider": "gemini", "model": os.getenv("PRO_STUDIO_GEMINI_MODEL", "gemini-2.5-flash")}
+    if os.getenv("GROQ_API_KEY"):
+        return {"provider": "groq", "model": os.getenv("PRO_STUDIO_GROQ_MODEL", "llama-3.3-70b-versatile")}
     if os.getenv("OPENAI_API_KEY"):
         return {"provider": "openai", "model": os.getenv("PRO_STUDIO_OPENAI_MODEL", "gpt-4o-mini")}
     if os.getenv("ANTHROPIC_API_KEY"):

@@ -248,23 +248,104 @@ def _heuristic_director(
     return plans
 
 
+def _resolve_llm_clips(
+    raw_items: list[dict[str, Any]],
+    sents: list[dict[str, Any]],
+    duration: float,
+    requested_clips: int,
+    default_opts: RenderOptions,
+) -> list[ClipPlan]:
+    """Deterministically resolve LLM start_sid/end_sid (or float start/end) to clean ClipPlans."""
+    sid_map = {f"S{idx:04d}": s for idx, s in enumerate(sents, start=1)}
+    plans: list[ClipPlan] = []
+    for idx, item in enumerate(raw_items[:requested_clips], start=1):
+        s_sid = str(item.get("start_sid") or "").strip().upper()
+        e_sid = str(item.get("end_sid") or "").strip().upper()
+        if s_sid in sid_map and e_sid in sid_map:
+            s_sent = sid_map[s_sid]
+            e_sent = sid_map[e_sid]
+            s = max(0.0, _trim_leading_filler(s_sent["words"]) - 0.08)
+            e = min(duration, float(e_sent["end"]) + 0.25)
+        elif "start" in item and "end" in item:
+            s = max(0.0, float(item["start"]))
+            e = min(duration, float(item["end"]))
+        else:
+            continue
+        if e - s < 12.0 or e - s > 90.0:
+            continue
+        v = item.get("virality", {})
+        plans.append(
+            ClipPlan(
+                clip_id=f"clip_{len(plans) + 1:02d}",
+                title=str(item.get("title") or f"Clip {idx}")[:120],
+                hook=str(item.get("hook") or "")[:90],
+                caption=str(item.get("caption") or "")[:400],
+                tags=list(item.get("tags") or [])[:8],
+                broll_keyword=item.get("broll_keyword"),
+                start=round(s, 3),
+                end=round(e, 3),
+                virality=ViralityScore(
+                    overall=max(0, min(100, int(v.get("overall", 85)))),
+                    hook=max(0, min(100, int(v.get("hook", 85)))),
+                    flow=max(0, min(100, int(v.get("flow", 85)))),
+                    payoff=max(0, min(100, int(v.get("payoff", 85)))),
+                    completeness=max(0, min(100, int(v.get("completeness", 85)))),
+                    rationale=str(v.get("rationale", "LLM Director")),
+                ),
+                options=default_opts,
+            )
+        )
+    return plans
+
+
 def _llm_director(
     words: list[WordToken],
     duration: float,
     requested_clips: int,
     default_opts: RenderOptions,
     llm_cfg: dict[str, str],
+    heatmap: list[dict[str, Any]] | None = None,
+    chapters: list[dict[str, Any]] | None = None,
+    audio_peaks: list[dict[str, Any]] | None = None,
 ) -> list[ClipPlan] | None:
-    """Optional Cloud LLM Director (Gemini or OpenAI) returning Virality-scored sentence windows."""
+    """Full-transcript signal-fused Cloud LLM Director (Gemini 2.5 Flash / Groq / OpenAI)."""
     sents = _split_sentences(words)
-    compact = "\n".join(f"[{s['start']:.2f}-{s['end']:.2f}] {s['text']}" for s in sents[:220])
+    if not sents:
+        return None
+    heatmap = heatmap or []
+    chapters = chapters or []
+    audio_peaks = audio_peaks or []
+
+    # Gemini 2.5 Flash has 1M context (handles entire 3hr podcast); smaller models take up to 450 sentences
+    max_sents = 2800 if llm_cfg["provider"] == "gemini" else 450
+    lines: list[str] = []
+    for idx, s in enumerate(sents[:max_sents], start=1):
+        hm = _window_heatmap_score(s["start"], s["end"], heatmap)
+        rms = _window_audio_peak(s["start"], s["end"], audio_peaks)
+        tags = ""
+        if hm >= 0.55:
+            tags += f" [REPLAY={hm:.2f}]"
+        if rms >= 1.0:
+            tags += f" [PEAK={rms:.2f}]"
+        lines.append(f"S{idx:04d} [{s['start']:.1f}s]{tags} {s['text']}")
+    compact = "\n".join(lines)
+    chap_str = ", ".join(f"{c.get('title','')} ({c.get('start',0)}s)" for c in chapters[:20]) if chapters else "none"
+
     prompt = (
-        f"You are an expert viral Shorts editor (like OpusClip). Pick the {requested_clips} strongest standalone clips "
-        f"(22-55s each, exact start/end from the brackets, NEVER cut mid-sentence). "
-        f"Return STRICT JSON: {{\"clips\": [{{\"title\": str, \"hook\": str (<=55 chars), \"caption\": str, "
-        f"\"tags\": [str], \"broll_keyword\": str|null, \"start\": float, \"end\": float, "
-        f"\"virality\": {{\"overall\": int, \"hook\": int, \"flow\": int, \"payoff\": int, \"completeness\": int, \"rationale\": str}}}}]}}.\n\n"
-        f"Transcript (duration {duration:.1f}s):\n{compact}"
+        f"You are an elite viral Shorts/Reels/TikTok editor (like OpusClip + BoltMotivation).\n"
+        f"Analyze the ENTIRE transcript below ({duration:.0f}s) and pick the {requested_clips} MOST VIRAL, standalone clips.\n"
+        f"STRICT RULES:\n"
+        f"1. Each clip MUST be 25-58 seconds long and make 100% sense to a cold viewer with zero prior context.\n"
+        f"2. Frame 0 (start_sid) MUST be an immediate scroll-stopper hook (bold claim, funny question, tense clash, or vivid story setup) — NEVER start with 'Yeah', 'So basically', or mid-thought.\n"
+        f"3. Ending (end_sid) MUST land on a punchline, mic-drop payoff, or clean takeaway — NEVER trail off.\n"
+        f"4. Strongly prioritize moments near [REPLAY=...] (YouTube Most Replayed) or [PEAK=...] (vocal energy/laugh spikes), and spread clips across different topics across the whole video.\n"
+        f"5. Return exact sentence IDs (start_sid, end_sid) from the transcript (e.g. 'S0142', 'S0151').\n\n"
+        f"Return STRICT JSON:\n"
+        f"{{\"clips\": [{{\"title\": str, \"hook\": str (<=55 chars), \"caption\": str, \"tags\": [str], "
+        f"\"broll_keyword\": str|null, \"start_sid\": \"S0001\", \"end_sid\": \"S0010\", "
+        f"\"virality\": {{\"overall\": int, \"hook\": int, \"flow\": int, \"payoff\": int, \"completeness\": int, \"rationale\": str}}}}]}}\n\n"
+        f"Chapters: {chap_str}\n\n"
+        f"Transcript:\n{compact}"
     )
 
     try:
@@ -279,12 +360,27 @@ def _llm_director(
                 params={"key": key},
                 json={
                     "contents": [{"parts": [{"text": prompt}]}],
-                    "generationConfig": {"responseMimeType": "application/json"},
+                    "generationConfig": {"responseMimeType": "application/json", "temperature": 0.3},
                 },
-                timeout=45.0,
+                timeout=90.0,
             )
             r.raise_for_status()
             raw_json = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+        elif llm_cfg["provider"] == "groq":
+            key = os.environ["GROQ_API_KEY"]
+            r = httpx.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {key}"},
+                json={
+                    "model": llm_cfg["model"],
+                    "response_format": {"type": "json_object"},
+                    "temperature": 0.3,
+                    "messages": [{"role": "user", "content": prompt}],
+                },
+                timeout=60.0,
+            )
+            r.raise_for_status()
+            raw_json = r.json()["choices"][0]["message"]["content"]
         elif llm_cfg["provider"] == "openai":
             key = os.environ["OPENAI_API_KEY"]
             r = httpx.post(
@@ -293,9 +389,10 @@ def _llm_director(
                 json={
                     "model": llm_cfg["model"],
                     "response_format": {"type": "json_object"},
+                    "temperature": 0.3,
                     "messages": [{"role": "user", "content": prompt}],
                 },
-                timeout=45.0,
+                timeout=60.0,
             )
             r.raise_for_status()
             raw_json = r.json()["choices"][0]["message"]["content"]
@@ -303,34 +400,9 @@ def _llm_director(
         if not raw_json:
             return None
         parsed = json.loads(raw_json)
-        plans: list[ClipPlan] = []
-        for idx, item in enumerate(parsed.get("clips", [])[:requested_clips], start=1):
-            s = max(0.0, float(item["start"]))
-            e = min(duration, float(item["end"]))
-            if e - s < 8.0:
-                continue
-            v = item.get("virality", {})
-            plans.append(
-                ClipPlan(
-                    clip_id=f"clip_{idx:02d}",
-                    title=str(item.get("title") or f"Clip {idx}")[:120],
-                    hook=str(item.get("hook") or "")[:90],
-                    caption=str(item.get("caption") or "")[:400],
-                    tags=list(item.get("tags") or [])[:8],
-                    broll_keyword=item.get("broll_keyword"),
-                    start=round(s, 3),
-                    end=round(e, 3),
-                    virality=ViralityScore(
-                        overall=int(v.get("overall", 80)),
-                        hook=int(v.get("hook", 80)),
-                        flow=int(v.get("flow", 80)),
-                        payoff=int(v.get("payoff", 80)),
-                        completeness=int(v.get("completeness", 85)),
-                        rationale=str(v.get("rationale", "LLM Director")),
-                    ),
-                    options=default_opts,
-                )
-            )
+        plans = _resolve_llm_clips(
+            parsed.get("clips", []), sents, duration, requested_clips, default_opts
+        )
         return plans or None
     except Exception:
         return None
@@ -355,7 +427,20 @@ def run_director(state: JobState) -> dict[str, Any]:
         mode_lbl = "curated LLM plan"
     else:
         llm_cfg = get_llm_config()
-        plans = _llm_director(words, duration, requested, default_opts, llm_cfg) if llm_cfg else None
+        plans = (
+            _llm_director(
+                words,
+                duration,
+                requested,
+                default_opts,
+                llm_cfg,
+                heatmap=heatmap,
+                chapters=chapters,
+                audio_peaks=audio_peaks,
+            )
+            if llm_cfg
+            else None
+        )
         used_llm = plans is not None
         if plans is None:
             plans = _heuristic_director(

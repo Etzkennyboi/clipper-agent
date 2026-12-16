@@ -346,16 +346,20 @@ async def job_events(job_id: str) -> StreamingResponse:
             try:
                 evt = q.get_nowait()
                 yield f"data: {json.dumps(evt)}\n\n"
-                if evt.get("status") in ("completed", "failed"):
+                if evt.get("status") in ("completed", "failed", "planned"):
                     break
             except queue.Empty:
-                if rec["status"] in ("completed", "failed"):
+                if rec["status"] in ("completed", "failed", "planned"):
                     yield f"data: {json.dumps({'node': 'done', 'stage': rec['stage'], 'status': rec['status']})}\n\n"
                     break
                 yield ": keepalive\n\n"
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(2.0)
 
-    return StreamingResponse(_gen(), media_type="text/event-stream")
+    return StreamingResponse(
+        _gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.post("/api/jobs/{job_id}/clips/{clip_id}/rerender")

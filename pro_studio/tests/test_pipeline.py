@@ -561,3 +561,37 @@ def test_hsv_cut_detector_bgm_ducking_teaser_and_colab_nb() -> None:
     nb = json.loads(Path("pro_studio/colab_t4_launcher.ipynb").read_text(encoding="utf-8"))
     assert nb["nbformat"] == 4
     assert len(nb["cells"]) >= 6
+
+
+
+def test_resolve_llm_clips_by_sentence_id() -> None:
+    from pro_studio.nodes.director import _resolve_llm_clips, _split_sentences
+    from pro_studio.state import RenderOptions, WordToken
+
+    words = [
+        WordToken(start=0.0, end=0.3, text="Um,"),
+        WordToken(start=0.4, end=1.0, text="Never"),
+        WordToken(start=1.0, end=15.0, text="quit."),
+        WordToken(start=15.5, end=32.0, text="That's the punchline!"),
+    ]
+    sents = _split_sentences(words)
+    plans = _resolve_llm_clips(
+        [
+            {
+                "title": "Never Quit",
+                "hook": "Never Quit",
+                "caption": "Punchline",
+                "start_sid": "S0001",
+                "end_sid": "S0002",
+                "virality": {"overall": 94, "hook": 95, "flow": 93, "payoff": 96, "completeness": 95, "rationale": "Strong arc"},
+            }
+        ],
+        sents,
+        duration=40.0,
+        requested_clips=1,
+        default_opts=RenderOptions(),
+    )
+    assert len(plans) == 1
+    assert plans[0].start == 0.32  # trimmed "Um," (0.4 - 0.08)
+    assert plans[0].end == 32.25
+    assert plans[0].virality.overall == 94
