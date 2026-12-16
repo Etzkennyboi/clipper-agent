@@ -1,6 +1,7 @@
 opencv-python-headless<5
 norfair
 faster-whisper
+av>=12
 pysubs2
 pillow
 scipy
