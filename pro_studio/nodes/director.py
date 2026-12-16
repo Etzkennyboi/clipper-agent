@@ -440,7 +440,9 @@ def _llm_director(
             parsed.get("clips", []), sents, duration, requested_clips, default_opts
         )
         return plans or None
-    except Exception:
+    except Exception as exc:
+        import sys
+        print(f"[director] LLM ({llm_cfg['provider']}) failed: {exc}", file=sys.stderr, flush=True)
         return None
 
 

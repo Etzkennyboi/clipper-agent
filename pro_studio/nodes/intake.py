@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -14,6 +15,8 @@ import numpy as np
 
 from pro_studio.config import get_data_dir, get_yunet_path
 from pro_studio.state import JobState
+
+_YT_DL_LOCK = threading.Lock()
 
 
 def is_youtube_url(source: str) -> bool:
@@ -105,12 +108,9 @@ def _yt_dlp_base_opts(clients: list[str] | None = None) -> dict[str, Any]:
         "no_warnings": True,
         "retries": 3,
         "fragment_retries": 3,
-        "extractor_args": {
-            "youtube": {
-                "player_client": clients or ["android_vr", "android", "ios", "tv_embedded", "web"],
-            }
-        },
     }
+    if clients:
+        opts["extractor_args"] = {"youtube": {"player_client": clients}}
     env_cookie = os.getenv("PRO_STUDIO_YOUTUBE_COOKIES", "").strip()
     candidates = [Path(env_cookie)] if env_cookie else []
     candidates.extend([get_data_dir() / "cookies.txt", Path("/content/cookies.txt")])
@@ -215,23 +215,32 @@ def download_youtube_section(
     stem = dst_mp4.with_suffix("")
 
     last_err: Exception | None = None
-    for client_try in (["android_vr", "android"], ["tv_embedded", "ios"], ["web"]):
-        opts: dict[str, Any] = {
-            **_yt_dlp_base_opts(client_try),
-            "outtmpl": str(stem) + ".%(ext)s",
-            "format": "bestvideo[height<=1080]+bestaudio/best",
-            "format_sort": ["res:1080", "vbr", "fps", "abr"],
-            "merge_output_format": "mp4",
-            "download_ranges": download_range_func(None, [(sec_start, sec_end)]),
-            "force_keyframes_at_cuts": True,
-        }
-        try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                ydl.download([url])
-            if dst_mp4.is_file() and dst_mp4.stat().st_size > 1024:
-                break
-        except Exception as exc:
-            last_err = exc
+    attempts = [
+        (None, "bv*[height<=1080]+ba/b[height<=1080]/b"),
+        (["web", "tv_embedded"], "bv*[height<=1080]+ba/b[height<=1080]/b"),
+        (["android_vr", "android"], "b[height<=1080]/best"),
+        (None, "best"),
+    ]
+    with _YT_DL_LOCK:
+        for client_try, fmt_str in attempts:
+            opts: dict[str, Any] = {
+                **_yt_dlp_base_opts(client_try),
+                "outtmpl": str(stem) + ".%(ext)s",
+                "format": fmt_str,
+                "format_sort": ["res:1080", "vbr", "fps", "abr"],
+                "merge_output_format": "mp4",
+                "download_ranges": download_range_func(None, [(sec_start, sec_end)]),
+                "force_keyframes_at_cuts": True,
+            }
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    ydl.download([url])
+                if dst_mp4.is_file() and dst_mp4.stat().st_size > 1024:
+                    break
+            except Exception as exc:
+                last_err = exc
+                for partial in dst_mp4.parent.glob(f"{stem.name}.*.part"):
+                    partial.unlink(missing_ok=True)
 
     if not dst_mp4.is_file():
         candidates = sorted(p for p in dst_mp4.parent.glob(f"{stem.name}.*") if not p.name.endswith(".part"))
