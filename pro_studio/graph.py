@@ -64,8 +64,8 @@ def clip_worker_node(
         )
         render_words = [
             WordToken(
-                start=round(w.start - sec_offset, 3),
-                end=round(w.end - sec_offset, 3),
+                start=max(0.0, round(w.start - sec_offset, 3)),
+                end=max(0.01, round(w.end - sec_offset, 3)),
                 text=w.text,
             )
             for w in words
